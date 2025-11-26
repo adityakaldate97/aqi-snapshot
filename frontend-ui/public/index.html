@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AQI Snapshot — Live</title>
+  <meta name="description" content="AQI Snapshot — search air quality by city. Live-first UI with clear instructions when API token is missing.">
+
+  <!-- font -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+
+  <!-- external CSS (place styles.css in same folder) -->
+  <link rel="stylesheet" href="styles.css">
+
+  <!-- If you saved a 4K image as bg-4k.jpg in this folder, set USE_LOCAL_BG = true (below).
+       We default to LIVE mode (mock off) because you asked for a real app feel. -->
+  <script>window.USE_LOCAL_BG = false;</script>
+</head>
+<body>
+  <div class="bg-overlay" aria-hidden="true"></div>
+
+  <main class="app" role="main" aria-labelledby="appTitle">
+    <header class="header">
+      <div class="brand" id="appTitle">
+        <div class="logo">AQI</div>
+        <div class="brand-text">
+          <h1>AQI Snapshot</h1>
+          <p class="lead">Search air quality by city — live-first. If you don't have an API token, the UI helps you set it.</p>
+        </div>
+      </div>
+
+      <div class="controls-top">
+        <label class="switch-label">Live
+          <input id="modeToggle" type="checkbox" />
+          <span class="switch"></span>
+        </label>
+        <button id="helpBtn" class="ghost">How to run</button>
+      </div>
+    </header>
+
+    <!-- search area sits on top of hero -->
+    <section class="search-hero" aria-label="Search area">
+      <div class="search-box">
+        <input id="city" type="search" placeholder="Enter city — e.g. Hyderabad, London" aria-label="City name" />
+        <button id="searchBtn" class="primary">Search</button>
+      </div>
+      <div class="hero-note"><small class="muted">Mode: <strong id="modeLabel">Live</strong> — toggle to "Mock" for demo</small></div>
+    </section>
+
+    <!-- hero image under search bar -->
+    <section id="heroImage" class="hero-image" aria-hidden="true"></section>
+
+    <!-- main panels -->
+    <section class="panels">
+      <aside class="panel telemetry" aria-label="Telemetry/logs">
+        <h3>Activity</h3>
+        <div id="telemetry" class="telemetry-log">
+          <div class="line ok"><strong>System</strong> • Ready</div>
+        </div>
+        <div class="muted foot">This panel logs requests and vendor responses (kept minimal for clarity).</div>
+      </aside>
+
+      <section class="panel result" aria-label="Results">
+        <div id="resultsArea" class="results-area">
+          <div class="empty-state">
+            <h3>Ready</h3>
+            <p class="muted">Search a city to fetch AQI. Default mode is <strong>Live</strong>.</p>
+          </div>
+        </div>
+
+        <div class="recent-row">
+          <div class="muted">Recent</div>
+          <div id="recentWrap" class="recent"></div>
+        </div>
+      </section>
+    </section>
+
+    <footer class="footer">
+      <small class="muted">Frontend static • Backend should expose /api/aqi?city=&mock=</small>
+    </footer>
+  </main>
+
+<script>
+/* =========================
+   Config & Background
+   ========================= */
+const REMOTE_BG = 'https://images.unsplash.com/photo-1501594907352-04cda38ebc29?auto=format&fit=crop&w=3840&q=80';
+(function setBg(){
+  const useLocal = window.USE_LOCAL_BG === true;
+  const url = useLocal ? 'bg-4k.jpg' : REMOTE_BG;
+  document.getElementById('heroImage').style.backgroundImage = `url(${url})`;
+  document.body.style.backgroundImage = `linear-gradient(180deg, rgba(2,8,18,0.32), rgba(2,12,20,0.5)), url(${url})`;
+})();
+
+/* =========================
+   DOM refs
+   ========================= */
+const cityInput = document.getElementById('city');
+const searchBtn = document.getElementById('searchBtn');
+const telemetryEl = document.getElementById('telemetry');
+const resultsArea = document.getElementById('resultsArea');
+const recentWrap = document.getElementById('recentWrap');
+const modeToggle = document.getElementById('modeToggle');
+const modeLabel = document.getElementById('modeLabel');
+const helpBtn = document.getElementById('helpBtn');
+
+let liveMode = true; // default to LIVE
+modeToggle.checked = false; // checked means Mock ON (for parity with label)
+modeLabel.textContent = 'Live';
+
+/* toggle handler: checkbox checked => Mock ON */
+modeToggle.addEventListener('change', () => {
+  liveMode = !modeToggle.checked;
+  modeLabel.textContent = liveMode ? 'Live' : 'Mock';
+});
+
+/* help button */
+helpBtn.addEventListener('click', () => {
+  alert(
+`How to run backend (live):
+1) cd backend-service
+2) npm install
+3) Start with token (mac/linux):
+   AQI_TOKEN=YOUR_TOKEN node server.js
+   Windows PowerShell:
+   $env:AQI_TOKEN="YOUR_TOKEN"; node server.js
+
+If you don't have a token, toggle below to Mock for demo.`
+  );
+});
+
+/* basic utilities */
+function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
+function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function log(msg, cls=''){ const d=document.createElement('div'); d.className='line '+cls; d.innerHTML = msg; telemetryEl.appendChild(d); telemetryEl.scrollTop = telemetryEl.scrollHeight; }
+
+/* recent storage */
+let recent = JSON.parse(localStorage.getItem('aqi_recent') || '[]');
+renderRecent();
+
+/* keyboard */
+cityInput.addEventListener('keydown', e => { if(e.key === 'Enter') search(); });
+searchBtn.addEventListener('click', search);
+
+/* =========================
+   Search flow
+   ========================= */
+async function search(){
+  const city = cityInput.value.trim();
+  if(!city) return alert('Enter a city name');
+
+  // UI preps
+  resultsArea.innerHTML = '';
+  telemetryEl.innerHTML = '';
+  log('<strong>System</strong> • Starting request', 'ok');
+
+  const mock = modeToggle.checked ? 'true' : 'false';
+  const url = `/api/aqi?city=${encodeURIComponent(city)}&mock=${mock}`;
+
+  log(`Request → ${url}`);
+  searchBtn.disabled = true;
+  searchBtn.textContent = 'Loading...';
+
+  try {
+    const t0 = Date.now();
+    const resp = await fetch(url);
+    const dt = Date.now() - t0;
+
+    // if vendor error (token missing) — handle cleanly
+    if(!resp.ok){
+      let err = { error: resp.statusText };
+      try { err = await resp.json(); } catch(e){ /* ignore */ }
+      log('ERROR from backend: ' + (err.error || resp.statusText), 'err');
+
+      // If vendor token missing message specifically, show actionable UI
+      if((err.error || '').toLowerCase().includes('aqi_token not set') || (err.error || '').toLowerCase().includes('token not set')){
+        showTokenMissingError();
+      } else {
+        showGenericError(err.error || resp.statusText);
+      }
+      return;
+    }
+
+    const data = await resp.json();
+    log(`Response • ${dt}ms`, 'ok');
+    renderResult(data);
+
+    // update recent
+    recent = recent.filter(s => s.toLowerCase() !== city.toLowerCase());
+    recent.unshift(city);
+    while(recent.length > 6) recent.pop();
+    localStorage.setItem('aqi_recent', JSON.stringify(recent));
+    renderRecent();
+
+  } catch(e){
+    log('Network error: ' + (e.message || e), 'err');
+    showGenericError('Network error — check console or connection');
+  } finally {
+    searchBtn.disabled = false;
+    searchBtn.textContent = 'Search';
+  }
+}
+
+/* =========================
+   Render helpers
+   ========================= */
+function showGenericError(text){
+  resultsArea.innerHTML = `
+    <div class="error-hero">
+      <div class="error-title">Error</div>
+      <div class="muted">${escapeHtml(text)}</div>
+      <div class="muted" style="margin-top:8px">Try again or enable Mock for demo mode.</div>
+      <div class="action-row">
+        <button class="chip" onclick="enableMock()">Enable Mock</button>
+      </div>
+    </div>
+  `;
+}
+
+function showTokenMissingError(){
+  // show clear instructions + copy command buttons
+  resultsArea.innerHTML = `
+    <div class="error-hero">
+      <div class="error-title">Vendor token missing</div>
+      <div class="muted" style="margin-top:6px">The backend reported: <strong>Vendor error: AQI_TOKEN not set</strong></div>
+      <div class="muted" style="margin-top:8px">
+        To enable LIVE mode, restart your backend with the token environment variable.
+      </div>
+
+      <div class="token-actions">
+        <div class="token-line"><label>mac / linux</label>
+          <button class="chip" id="copyMac">Copy</button>
+        </div>
+        <div class="token-line"><label>Windows PowerShell</label>
+          <button class="chip" id="copyWin">Copy</button>
+        </div>
+      </div>
+
+      <div class="action-row" style="margin-top:12px">
+        <button class="chip" onclick="enableMock()">Switch to Mock (demo)</button>
+      </div>
+    </div>
+  `;
+
+  // attach copy listeners
+  document.getElementById('copyMac').onclick = () => {
+    const cmd = `AQI_TOKEN=YOUR_TOKEN node server.js`;
+    navigator.clipboard.writeText(cmd).then(()=> alert('Copied: ' + cmd));
+  };
+  document.getElementById('copyWin').onclick = () => {
+    const cmd = `$env:AQI_TOKEN=\"YOUR_TOKEN\"; node server.js`;
+    navigator.clipboard.writeText(cmd).then(()=> alert('Copied: ' + cmd));
+  };
+}
+
+function enableMock(){
+  modeToggle.checked = true;
+  modeLabel.textContent = 'Mock';
+  // clear results area and inform
+  resultsArea.innerHTML = `<div class="empty-state"><h3>Mock enabled</h3><p class="muted">Now running in demo mode. Search again for sample data.</p></div>`;
+}
+
+function renderResult(d){
+  const aqi = Number(d.aqi || 0);
+  const color = aqi <= 50 ? '#40f9b3' : aqi <= 100 ? '#fff57a' : aqi <= 200 ? '#ffb86b' : aqi <= 300 ? '#ff7b7b' : '#c98cff';
+  const pct = Math.max(0, Math.min(1, aqi/500));
+  const hist = (d.history || []).slice(-6);
+
+  resultsArea.innerHTML = `
+    <div class="result-grid">
+      <div class="aqi-card">
+        <div class="aqi-ring">
+          <svg viewBox="0 0 120 120" width="140" height="140" role="img" aria-label="AQI">
+            <g transform="translate(60,60)">
+              <circle r="48" fill="rgba(255,255,255,0.02)" stroke="rgba(255,255,255,0.03)" stroke-width="12"/>
+              <circle r="48" fill="none" stroke="${color}" stroke-width="12"
+                stroke-dasharray="${Math.round(2*Math.PI*48*pct)} ${Math.round(2*Math.PI*48*(1-pct))}"
+                stroke-linecap="round" transform="rotate(-90)"/>
+              <text y="6" text-anchor="middle" font-size="22" font-weight="800" fill="${color}">${aqi}</text>
+              <text y="30" text-anchor="middle" font-size="10" fill="#9fb7c9">${escapeHtml(d.category || '')}</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <div class="meta-card">
+        <h2>${escapeHtml(d.city)} <span class="muted">• ${escapeHtml(d.country || '')}</span></h2>
+        <p class="muted">Dominant pollutant: <strong>${escapeHtml(d.dominantPollutant || 'n/a')}</strong></p>
+
+        <div class="advice">${escapeHtml(simpleAdvice(aqi))} <span class="muted">• confidence ${Math.round((d.confidence||0)*100)}%</span></div>
+
+        <div class="confidence-bar" aria-hidden="true"><div class="confidence-fill" style="width:${Math.round((d.confidence||0)*100)}%"></div></div>
+
+        <div class="history">Recent: <strong>${hist.join(' • ')}</strong></div>
+
+        <div style="margin-top:12px">
+          <button class="chip" onclick="toggleRaw()">Toggle raw JSON</button>
+        </div>
+      </div>
+    </div>
+
+    <pre id="raw" class="raw hidden">${escapeHtml(JSON.stringify(d.vendorRaw || {}, null, 2))}</pre>
+  `;
+}
+
+function toggleRaw(){ const el = document.getElementById('raw'); if(!el) return el.classList.toggle('hidden'); }
+
+function simpleAdvice(aqi){
+  if(aqi<=50) return "Air is good — breathe easy.";
+  if(aqi<=100) return "Moderate — sensitive people be cautious.";
+  if(aqi<=200) return "Unhealthy for sensitive people — reduce exertion.";
+  if(aqi<=300) return "Unhealthy — avoid outdoor exertion.";
+  return "Very Unhealthy — stay indoors and use a purifier.";
+}
+
+function renderRecent(){
+  recentWrap.innerHTML = '';
+  recent.forEach(s => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = s;
+    b.onclick = () => { cityInput.value = s; search(); };
+    recentWrap.appendChild(b);
+  });
+}
+
+/* focus */
+document.addEventListener('DOMContentLoaded', ()=> cityInput.focus());
+</script>
+</body>
+</html>
